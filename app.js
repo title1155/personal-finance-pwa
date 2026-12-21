@@ -513,11 +513,43 @@ function renderHistory() {
             <strong>${t.category_l1 || "อื่นๆ"}</strong>
             <div class="muted">${t.note || "-"} · ${normalizeDate(t.date)} · ${t.payment_method || "cash"}</div>
           </div>
-          <strong>${t.type === "income" ? "+" : "-"}${fmtBath(t.amount)}</strong>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <strong>${t.type === "income" ? "+" : "-"}${fmtBath(t.amount)}</strong>
+            <button type="button" class="btn-ghost" data-del-tx="${t.tx_id || ""}">ลบ</button>
+          </div>
         </div>
       </div>
     `).join("")
     : `<div class="card"><p class="muted">ไม่พบรายการ</p></div>`;
+
+  list.querySelectorAll("[data-del-tx]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const txId = btn.dataset.delTx;
+      if (!txId) return alert("ไม่พบ tx_id ของรายการนี้");
+      if (!confirm("ยืนยันลบรายการนี้?")) return;
+
+      btn.disabled = true;
+      btn.textContent = "กำลังลบ...";
+      try {
+        const res = await fetch(API_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({
+            action: "delete_transaction",
+            client_req_id: makeReqId(),
+            tx_id: txId
+          })
+        });
+        const json = await res.json();
+        if (!json.ok) throw new Error(json.error || "ลบไม่สำเร็จ");
+        await syncFromSheet(true);
+      } catch (err) {
+        alert("ลบไม่สำเร็จ: " + err.message);
+        btn.disabled = false;
+        btn.textContent = "ลบ";
+      }
+    });
+  });
 }
 
 function renderSettings() {
