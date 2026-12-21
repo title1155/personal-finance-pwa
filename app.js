@@ -1,414 +1,387 @@
-const API_URL = "https://script.google.com/macros/s/AKfycbyDe3kQkmB09CycmLK0jAkAVCMpMZOl40pgXD_cqsW3W1cNfxteSlinF1jzUvOBp0IU8w/exec";
+const API_URL =
+  "https://script.google.com/macros/s/AKfycbyDe3kQkmB09CycmLK0jAkAVCMpMZOl40pgXD_cqsW3W1cNfxteSlinF1jzUvOBp0IU8w/exec";
+
+const STORAGE_KEY = "pf_pwa_cache_v1";
+
+const DEFAULT_CATEGORIES = [
+  { cat_id: "CAT-01", level1: "อาหาร", level2: "ข้าวราดแกง/ตามสั่ง", type: "expense", monthly_budget: 5000, keywords_csv: "ข้าว,กะเพรา,ก๋วยเตี๋ยว,อาหาร,มื้อ,ตามสั่ง,หมูกรอบ,ผัดไทย", is_active: true },
+  { cat_id: "CAT-02", level1: "เครื่องดื่ม", level2: "กาแฟ/เครื่องดื่ม", type: "expense", monthly_budget: 1000, keywords_csv: "กาแฟ,ชา,น้ำ,นม,โอเลี้ยง,อเมซอน,คาเฟ่,เครื่องดื่ม", is_active: true },
+  { cat_id: "CAT-03", level1: "การเดินทาง", level2: "รถโดยสาร/วิน/แกร็บ", type: "expense", monthly_budget: 1500, keywords_csv: "grab,แกร็บ,วิน,bts,mrt,รถเมล์,ทางด่วน,ค่ารถ", is_active: true },
+  { cat_id: "CAT-04", level1: "ที่อยู่อาศัย", level2: "ค่าเช่า/ค่าน้ำไฟ", type: "expense", monthly_budget: 5000, keywords_csv: "หอ,ค่าเช่า,ค่าน้ำ,ค่าไฟ,wifi,เน็ต", is_active: true },
+  { cat_id: "CAT-05", level1: "รถยนต์", level2: "น้ำมัน/ซ่อมบำรุง", type: "expense", monthly_budget: 13000, keywords_csv: "น้ำมัน,ปั๊ม,ยาง,ล้างรถ,ประกันรถ,ซ่อมรถ", is_active: true },
+  { cat_id: "CAT-06", level1: "อื่นๆ", level2: "เบ็ดเตล็ด", type: "expense", monthly_budget: 700, keywords_csv: "อื่นๆ,ของใช้,จุกจิก", is_active: true },
+  { cat_id: "CAT-07", level1: "เงินเดือน", level2: "รายได้หลัก", type: "income", monthly_budget: 0, keywords_csv: "เงินเดือน,โบนัส,รับเงิน,รายได้", is_active: true },
+  { cat_id: "CAT-08", level1: "ชำระบัตรเครดิต", level2: "จ่ายยอดบัตร", type: "cc_payment", monthly_budget: 0, keywords_csv: "จ่ายบัตร,ชำระบัตร,cc,บัตรเครดิต", is_active: true }
+];
 
 const state = {
   transactions: [],
-  categories: [],
-  ccConfig: null,
+  categories: [...DEFAULT_CATEGORIES],
+  ccConfig: [],
   ccSummary: [],
-  previewItems: []
+  auditLogs: [],
+  pendingDrafts: [],
+  lastSync: null
 };
 
-document.getElementById("apiUrlText").textContent = API_URL;
-document.getElementById("formDate").value = new Date().toISOString().slice(0, 10);
+const fmtBath = (n) =>
+  "฿" + Number(n || 0).toLocaleString("th-TH", { maximumFractionDigits: 0 });
 
-// ===== Navigation =====
-document.querySelectorAll(".bottom-nav button").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    const view = btn.dataset.view;
-    document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${view}`));
-    if (view === "dashboard") renderDashboard();
-    if (view === "analytics") renderAnalytics();
-    if (view === "history") renderHistory();
+function isActiveFlag(val) {
+  if (val === false) return false;
+  const s = String(val ?? "true").trim().toLowerCase();
+  return s !== "false" && s !== "0" && s !== "no" && s !== "inactive";
+}
+
+function makeReqId() {
+  return "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+}
+
+function saveCache() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      transactions: state.transactions,
+      categories: state.categories,
+      ccConfig: state.ccConfig,
+      ccSummary: state.ccSummary,
+      lastSync: state.lastSync
+    }));
+  } catch (_) {}
+}
+
+function loadCache() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (Array.isArray(data.transactions)) state.transactions = data.transactions;
+    if (Array.isArray(data.categories) && data.categories.length) state.categories = data.categories;
+    if (Array.isArray(data.ccConfig)) state.ccConfig = data.ccConfig;
+    if (Array.isArray(data.ccSummary)) state.ccSummary = data.ccSummary;
+    state.lastSync = data.lastSync || null;
+  } catch (_) {}
+}
+
+function setStatus(text) {
+  const el = document.getElementById("syncStatus");
+  if (el) el.textContent = text;
+}
+
+async function syncFromSheet(showToast = true) {
+  setStatus("กำลังซิงก์...");
+  try {
+    const res = await fetch(`${API_URL}?action=bootstrap`, { method: "GET" });
+    const json = await res.json();
+    if (!json || json.ok === false) throw new Error(json?.error || "Sync failed");
+
+    const txRows = Array.isArray(json.transactions) ? json.transactions : [];
+    state.transactions = txRows.filter((t) => !isActiveFlag(t.is_deleted) === false ? false : true)
+      .filter((t) => String(t.is_deleted ?? "").toLowerCase() !== "true");
+
+    const catRows = Array.isArray(json.categories) ? json.categories : [];
+    state.categories = catRows.length
+      ? catRows.filter((c) => isActiveFlag(c.is_active))
+      : [...DEFAULT_CATEGORIES];
+
+    state.ccConfig = Array.isArray(json.cc_config) ? json.cc_config : [];
+    state.ccSummary = Array.isArray(json.cc_summary) ? json.cc_summary : [];
+    state.auditLogs = Array.isArray(json.audit_logs) ? json.audit_logs : [];
+    state.lastSync = new Date().toISOString();
+
+    saveCache();
+    renderAll();
+    if (showToast) setStatus(`ซิงก์แล้ว (${state.transactions.length} รายการ)`);
+  } catch (err) {
+    console.error(err);
+    renderAll();
+    setStatus("ออฟไลน์ / ใช้แคชล่าสุด");
+  }
+}
+
+async function postTransaction(payload) {
+  const body = {
+    action: "create_transaction",
+    client_req_id: payload.client_req_id || makeReqId(),
+    ...payload
+  };
+
+  const res = await fetch(API_URL, {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(body)
   });
-});
-
-// ===== Safe Math (+ / - only) =====
-function evalSimpleMath(expr) {
-  const cleaned = expr.replace(/\s+/g, "");
-  if (!/^[0-9]+([+-][0-9]+)*(\.[0-9]+)?$/.test(cleaned)) return null;
-  const tokens = cleaned.match(/[+-]?[0-9]+(?:\.[0-9]+)?/g);
-  if (!tokens) return null;
-  return tokens.reduce((acc, t) => acc + Number(t), 0);
+  const json = await res.json();
+  if (!json || json.ok === false) {
+    throw new Error(json?.error || "Save failed");
+  }
+  return json;
 }
 
-// ===== Simple Levenshtein for Fuzzy Typo Match (e.g. ค่าข่าว -> ค่าข้าว) =====
-function levenshtein(a, b) {
-  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
-  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
-    }
+function getExpenseLevel1List() {
+  const set = new Set();
+  state.categories
+    .filter((c) => String(c.type || "expense") === "expense" && isActiveFlag(c.is_active))
+    .forEach((c) => {
+      const l1 = String(c.level1 || "").trim();
+      if (l1) set.add(l1);
+    });
+  if (!set.size) {
+    ["อาหาร", "เครื่องดื่ม", "การเดินทาง", "ที่อยู่อาศัย", "รถยนต์", "อื่นๆ"].forEach((x) => set.add(x));
   }
-  return dp[a.length][b.length];
+  return [...set];
 }
 
-function matchCategory(rawText) {
-  const text = rawText.toLowerCase();
-  const activeCats = state.categories.filter(c => String(c.is_active).toLowerCase() !== "false");
+function matchCategoryByText(text, type = "expense") {
+  const q = String(text || "").toLowerCase().trim();
+  const pool = state.categories.filter(
+    (c) => String(c.type || "expense") === type && isActiveFlag(c.is_active)
+  );
 
-  // 1. Keyword match
-  for (const cat of activeCats) {
-    const kws = String(cat.keywords_csv || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
-    if (kws.some(k => text.includes(k))) {
-      return { cat, matchedBy: "keyword" };
+  // ตรวจคีย์เวิร์ดตรงตัวตามลำดับแถวในชีตก่อน
+  for (const cat of pool) {
+    const kws = String(cat.keywords_csv || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (kws.some((k) => q.includes(k))) {
+      return {
+        level1: String(cat.level1 || "อื่นๆ").trim(),
+        level2: String(cat.level2 || "").trim()
+      };
     }
   }
 
-  // 2. Fuzzy match against keywords
-  let best = null;
-  let bestScore = Infinity;
-  for (const cat of activeCats) {
-    const kws = String(cat.keywords_csv || "").split(",").map(s => s.trim().toLowerCase()).filter(Boolean);
-    for (const k of kws) {
-      const dist = levenshtein(text.slice(0, Math.max(k.length, 2)), k);
-      const norm = dist / Math.max(k.length, 1);
-      if (norm < bestScore) {
-        bestScore = norm;
-        best = cat;
-      }
-    }
+  // Fallback แยก อาหาร / เครื่องดื่ม ชัดเจน
+  if (/กาแฟ|ชา|นม|น้ำ|โกโก้|มัทฉะ|อเมริกาโน่|ลาเต้|คาเฟ่/.test(q)) {
+    return { level1: "เครื่องดื่ม", level2: "กาแฟ/เครื่องดื่ม" };
   }
-  if (best && bestScore <= 0.45) {
-    return { cat: best, matchedBy: "fuzzy" };
+  if (/ข้าว|กะเพรา|ก๋วยเตี๋ยว|หมู|ไก่|กุ้ง|มื้อ|ตามสั่ง|แกง|ผัด/.test(q)) {
+    return { level1: "อาหาร", level2: "ข้าวราดแกง/ตามสั่ง" };
   }
 
+  const fallback = pool[0];
   return {
-    cat: { level1: "อื่นๆ", level2: "", type: "expense" },
-    matchedBy: "fallback"
+    level1: fallback ? String(fallback.level1 || "อื่นๆ").trim() : "อื่นๆ",
+    level2: fallback ? String(fallback.level2 || "").trim() : ""
   };
 }
 
-function parseQuickText(raw) {
-  const chunks = raw.split(/\n|;/).map(s => s.trim()).filter(Boolean);
-  const today = new Date().toISOString().slice(0, 10);
+function parseQuickEntry(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return [];
 
-  return chunks.map((chunk, idx) => {
-    const mathMatch = chunk.match(/([0-9]+(?:\s*[+-]\s*[0-9]+)*(?:\.[0-9]+)?)\s*$/);
-    const amount = mathMatch ? evalSimpleMath(mathMatch[1]) : 0;
-    const label = mathMatch ? chunk.slice(0, mathMatch.index).trim() : chunk;
-    const { cat, matchedBy } = matchCategory(label || chunk);
+  const exprMatch = text.match(/(\d+(?:\.\d+)?(?:\s*\+\s*\d+(?:\.\d+)?)+)/);
+  if (exprMatch) {
+    const parts = exprMatch[1].split("+").map((s) => Number(s.trim())).filter((n) => n > 0);
+    const label = text.replace(exprMatch[1], "").trim();
+    const matched = matchCategoryByText(label || text, "expense");
+    return parts.map((amt, idx) => ({
+      id: "draft_" + Date.now() + "_" + idx,
+      date: new Date().toISOString().slice(0, 10),
+      type: "expense",
+      amount: amt,
+      category_l1: matched.level1,
+      category_l2: matched.level2,
+      note: label || text,
+      payment_method: "cash",
+      card_id: ""
+    }));
+  }
 
-    let type = cat.type || "expense";
-    let payment_method = "cash";
-    if (type === "cc_payment" || /จ่ายบัตร|ชำระบัตร|cc/i.test(chunk)) {
-      type = "cc_payment";
-      payment_method = "transfer";
-    }
+  const numMatch = text.match(/(\d+(?:\.\d+)?)/);
+  if (!numMatch) return [];
+  const amt = Number(numMatch[1]);
+  const isCcPay = /จ่ายบัตร|ชำระบัตร|cc/i.test(text);
+  const isIncome = /เงินเดือน|รับเงิน|โบนัส|รายได้/.test(text);
+  const type = isCcPay ? "cc_payment" : isIncome ? "income" : "expense";
+  const matched = matchCategoryByText(text, type);
 
-    return {
-      client_req_id: `REQ-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-      date: today,
-      type,
-      amount: Number(amount) || 0,
-      payment_method,
-      category_l1: cat.level1 || "อื่นๆ",
-      category_l2: cat.level2 || "",
-      note: label || chunk,
-      raw_input: chunk,
-      matchedBy
-    };
-  });
+  return [{
+    id: "draft_" + Date.now(),
+    date: new Date().toISOString().slice(0, 10),
+    type,
+    amount: amt,
+    category_l1: type === "expense" ? matched.level1 : type === "income" ? "เงินเดือน" : "ชำระบัตรเครดิต",
+    category_l2: matched.level2,
+    note: text,
+    payment_method: isCcPay ? "transfer" : "cash",
+    card_id: ""
+  }];
 }
 
-function renderPreview() {
-  const box = document.getElementById("previewBox");
-  const list = document.getElementById("previewList");
-  const count = document.getElementById("previewCount");
+function renderCategorySelects() {
+  const sel = document.getElementById("categoryL1");
+  if (!sel) return;
+  const list = getExpenseLevel1List();
+  const prev = sel.value;
+  sel.innerHTML = list.map((cat) => `<option value="${cat}">${cat}</option>`).join("");
+  if (prev && list.includes(prev)) sel.value = prev;
+}
 
-  if (!state.previewItems.length) {
-    box.classList.add("hidden");
-    return;
-  }
-  box.classList.remove("hidden");
-  count.textContent = `${state.previewItems.length} รายการ`;
-  list.innerHTML = "";
+function renderPreviewChips() {
+  const box = document.getElementById("previewList");
+  if (!box) return;
+  const cats = getExpenseLevel1List();
 
-  const l1Options = [...new Set(state.categories.map(c => c.level1).concat(["อื่นๆ"]))];
+  box.innerHTML = state.pendingDrafts.map((d, i) => `
+    <div class="preview-chip">
+      <span>${d.note} · <b>${fmtBath(d.amount)}</b></span>
+      <select data-draft-idx="${i}" class="draft-cat-select">
+        ${cats.map((c) => `<option value="${c}" ${c === d.category_l1 ? "selected" : ""}>${c}</option>`).join("")}
+      </select>
+      <button type="button" data-save-draft="${i}">บันทึก</button>
+    </div>
+  `).join("");
 
-  state.previewItems.forEach((item, i) => {
-    const el = document.createElement("div");
-    el.className = "preview-item";
-    el.innerHTML = `
-      <div class="row-between">
-        <strong>${item.note || item.raw_input}</strong>
-        <span class="badge">${item.matchedBy}</span>
-      </div>
-      <div class="grid-2">
-        <input type="number" step="0.01" value="${item.amount}" data-i="${i}" data-f="amount" />
-        <select data-i="${i}" data-f="payment_method">
-          <option value="cash" ${item.payment_method === "cash" ? "selected" : ""}>เงินสด</option>
-          <option value="transfer" ${item.payment_method === "transfer" ? "selected" : ""}>โอนเงิน</option>
-          <option value="credit" ${item.payment_method === "credit" ? "selected" : ""}>บัตรเครดิต</option>
-        </select>
-        <select data-i="${i}" data-f="category_l1">
-          ${l1Options.map(o => `<option value="${o}" ${o === item.category_l1 ? "selected" : ""}>${o}</option>`).join("")}
-        </select>
-        <select data-i="${i}" data-f="type">
-          <option value="expense" ${item.type === "expense" ? "selected" : ""}>รายจ่าย</option>
-          <option value="income" ${item.type === "income" ? "selected" : ""}>รายรับ</option>
-          <option value="cc_payment" ${item.type === "cc_payment" ? "selected" : ""}>จ่ายบัตร</option>
-        </select>
-      </div>
-    `;
-    list.appendChild(el);
+  box.querySelectorAll(".draft-cat-select").forEach((el) => {
+    el.addEventListener("change", (e) => {
+      const idx = Number(e.target.dataset.draftIdx);
+      if (state.pendingDrafts[idx]) {
+        state.pendingDrafts[idx].category_l1 = e.target.value;
+      }
+    });
   });
 
-  list.querySelectorAll("[data-i]").forEach(ctrl => {
-    ctrl.addEventListener("change", e => {
-      const idx = Number(e.target.dataset.i);
-      const field = e.target.dataset.f;
-      state.previewItems[idx][field] = field === "amount" ? Number(e.target.value) : e.target.value;
+  box.querySelectorAll("[data-save-draft]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      const idx = Number(e.target.dataset.saveDraft);
+      const draft = state.pendingDrafts[idx];
+      if (!draft) return;
+      btn.disabled = true;
+      btn.textContent = "...";
+      try {
+        await postTransaction(draft);
+        state.pendingDrafts.splice(idx, 1);
+        renderPreviewChips();
+        await syncFromSheet(true);
+      } catch (err) {
+        alert("บันทึกไม่สำเร็จ: " + err.message);
+        btn.disabled = false;
+        btn.textContent = "บันทึก";
+      }
     });
   });
 }
 
-// ===== API Calls =====
-async function fetchInit() {
-  setStatus("กำลังซิงก์...");
-  try {
-    const res = await fetch(`${API_URL}?action=init`);
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || "API error");
-    state.transactions = data.transactions || [];
-    state.categories = data.categories || [];
-    state.ccConfig = data.ccConfig || null;
-    state.ccSummary = data.ccSummary || [];
-    populateCategorySelects();
-    renderSettings();
-    setStatus(`ซิงก์แล้ว (${state.transactions.length} รายการ)`);
-  } catch (err) {
-    setStatus(`ซิงก์ไม่สำเร็จ: ${err.message}`);
-  }
-}
-
-async function postAction(payload) {
-  const res = await fetch(API_URL, {
-    method: "POST",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify(payload)
-  });
-  return res.json();
-}
-
-function setStatus(msg) {
-  document.getElementById("syncStatus").textContent = msg;
-}
-
-function populateCategorySelects() {
-  const sel = document.getElementById("formCatL1");
-  const l1s = [...new Set(state.categories.map(c => c.level1).concat(["อื่นๆ"]))];
-  sel.innerHTML = l1s.map(l => `<option value="${l}">${l}</option>`).join("");
-}
-
-// ===== Event Listeners =====
-document.getElementById("btnRefresh").addEventListener("click", fetchInit);
-document.getElementById("btnParse").addEventListener("click", () => {
-  const raw = document.getElementById("quickInput").value;
-  state.previewItems = parseQuickText(raw);
-  renderPreview();
-});
-document.getElementById("btnClearInput").addEventListener("click", () => {
-  document.getElementById("quickInput").value = "";
-  state.previewItems = [];
-  renderPreview();
-});
-
-document.getElementById("btnSavePreview").addEventListener("click", async () => {
-  if (!state.previewItems.length) return;
-  setStatus("กำลังบันทึก...");
-  const res = await postAction({
-    action: "add_transactions",
-    client_req_id: `BATCH-${Date.now()}`,
-    items: state.previewItems
-  });
-  if (res.ok) {
-    alert(`บันทึกสำเร็จ (เพิ่ม ${res.added.length}, กันซ้ำ ${res.skipped.length})`);
-    document.getElementById("quickInput").value = "";
-    state.previewItems = [];
-    renderPreview();
-    await fetchInit();
-  } else {
-    alert(`ผิดพลาด: ${res.error}`);
-    setStatus("บันทึกไม่สำเร็จ");
-  }
-});
-
-document.getElementById("txForm").addEventListener("submit", async e => {
-  e.preventDefault();
-  const item = {
-    client_req_id: `FORM-${Date.now()}`,
-    date: document.getElementById("formDate").value,
-    type: document.getElementById("formType").value,
-    amount: Number(document.getElementById("formAmount").value),
-    payment_method: document.getElementById("formPayment").value,
-    category_l1: document.getElementById("formCatL1").value,
-    category_l2: document.getElementById("formCatL2").value.trim(),
-    note: document.getElementById("formNote").value.trim(),
-    raw_input: "form"
-  };
-  const res = await postAction({ action: "add_transactions", client_req_id: item.client_req_id, items: [item] });
-  if (res.ok) {
-    e.target.reset();
-    document.getElementById("formDate").value = new Date().toISOString().slice(0, 10);
-    await fetchInit();
-  } else {
-    alert(res.error);
-  }
-});
-
-// ===== Rendering =====
-const fmtBath = n => `฿${Number(n || 0).toLocaleString("th-TH", { maximumFractionDigits: 0 })}`;
-
 function renderDashboard() {
-  const income = state.transactions.filter(t => t.type === "income").reduce((s, t) => s + Number(t.amount || 0), 0);
-  const expense = state.transactions.filter(t => t.type === "expense").reduce((s, t) => s + Number(t.amount || 0), 0);
-  const ccPayment = state.transactions.filter(t => t.type === "cc_payment").reduce((s, t) => s + Number(t.amount || 0), 0);
-  const net = income - expense - ccPayment;
-  const ccDue = state.ccSummary[0]?.outstanding_balance ?? 0;
+  const tx = state.transactions;
+  const income = tx.filter((t) => t.type === "income").reduce((s, t) => s + Number(t.amount || 0), 0);
+  const expense = tx.filter((t) => t.type === "expense").reduce((s, t) => s + Number(t.amount || 0), 0);
+  const net = income - expense;
+
+  const latestCc = state.ccSummary.length ? state.ccSummary[state.ccSummary.length - 1] : null;
+  const ccDue = Number(latestCc?.outstanding_balance ?? latestCc?.balance ?? 0);
 
   const budgetByCat = {};
-  state.categories.filter(c => c.type === "expense").forEach(c => {
-    budgetByCat[c.level1] = (budgetByCat[c.level1] || 0) + Number(c.monthly_budget || 0);
-  });
-  const totalBudget = Object.values(budgetByCat).reduce((a, b) => a + b, 0);
+  state.categories
+    .filter((c) => String(c.type || "expense") === "expense" && isActiveFlag(c.is_active))
+    .forEach((c) => {
+      const key = String(c.level1 || "อื่นๆ").trim();
+      budgetByCat[key] = (budgetByCat[key] || 0) + Number(c.monthly_budget || 0);
+    });
 
-  document.getElementById("kpiIncome").textContent = fmtBath(income);
-  document.getElementById("kpiExpense").textContent = fmtBath(expense);
-  document.getElementById("kpiNet").textContent = fmtBath(net);
-  document.getElementById("kpiCcDue").textContent = fmtBath(ccDue);
-  document.getElementById("kpiBudgetLeft").textContent = fmtBath(totalBudget - expense);
+  // จัดลำดับให้ อาหาร และ เครื่องดื่ม ขึ้นก่อนเสมอ
+  const priority = ["อาหาร", "เครื่องดื่ม"];
+  const entries = Object.entries(budgetByCat).sort(([a], [b]) => {
+    const ia = priority.indexOf(a);
+    const ib = priority.indexOf(b);
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    return a.localeCompare(b, "th");
+  });
+
+  const totalBudget = entries.reduce((s, [, bud]) => s + bud, 0);
+
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setText("kpiIncome", fmtBath(income));
+  setText("kpiExpense", fmtBath(expense));
+  setText("kpiNet", (net < 0 ? "-฿" + Math.abs(net).toLocaleString("th-TH") : fmtBath(net)));
+  setText("kpiCcDue", fmtBath(ccDue));
+  setText("kpiBudgetLeft", fmtBath(totalBudget - expense));
 
   const budgetList = document.getElementById("budgetList");
-  budgetList.innerHTML = Object.entries(budgetByCat).map(([cat, bud]) => {
-    const spent = state.transactions
-      .filter(t => t.type === "expense" && t.category_l1 === cat)
+  if (!budgetList) return;
+
+  budgetList.innerHTML = entries.map(([cat, bud]) => {
+    const spent = tx
+      .filter((t) => t.type === "expense" && String(t.category_l1 || "").trim() === cat)
       .reduce((s, t) => s + Number(t.amount || 0), 0);
     const pct = bud > 0 ? Math.min(100, (spent / bud) * 100) : 0;
-    return `<div><div class="row-between"><span>${cat}</span><span>${fmtBath(spent)} / ${fmtBath(bud)}</span></div>
-      <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%"></div></div></div>`;
+    const barColor = spent > bud && bud > 0 ? "#ef4444" : "#38bdf8";
+    return `
+      <div class="budget-row">
+        <div class="row-between"><span>${cat}</span><span>${fmtBath(spent)} / ${fmtBath(bud)}</span></div>
+        <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%; background:${barColor};"></div></div>
+      </div>
+    `;
   }).join("");
-
-  drawTrendChart();
-}
-
-function drawTrendChart() {
-  const canvas = document.getElementById("trendCanvas");
-  const ctx = canvas.getContext("2d");
-  const gran = document.getElementById("trendGranularity").value;
-  const map = {};
-
-  state.transactions.filter(t => t.type === "expense").forEach(t => {
-    const d = String(t.date || "");
-    const key = gran === "year" ? d.slice(0, 4) : gran === "month" ? d.slice(0, 7) : d.slice(0, 10);
-    if (!key) return;
-    map[key] = (map[key] || 0) + Number(t.amount || 0);
-  });
-
-  const keys = Object.keys(map).sort().slice(-8);
-  const vals = keys.map(k => map[k]);
-  drawBarCanvas(ctx, canvas.width, canvas.height, keys, vals, "#38bdf8");
-}
-
-function renderAnalytics() {
-  const byCat = {};
-  state.transactions.filter(t => t.type === "expense").forEach(t => {
-    const k = t.category_l1 || "อื่นๆ";
-    byCat[k] = (byCat[k] || 0) + Number(t.amount || 0);
-  });
-  const sorted = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
-  const canvas = document.getElementById("paretoCanvas");
-  drawBarCanvas(canvas.getContext("2d"), canvas.width, canvas.height, sorted.map(x => x[0]), sorted.map(x => x[1]), "#22c55e");
-
-  const byPay = {};
-  state.transactions.filter(t => t.type === "expense").forEach(t => {
-    const k = t.payment_method || "cash";
-    byPay[k] = (byPay[k] || 0) + Number(t.amount || 0);
-  });
-  document.getElementById("paymentBreakdown").innerHTML = Object.entries(byPay)
-    .map(([k, v]) => `<div class="tx-row"><span>${k}</span><strong>${fmtBath(v)}</strong></div>`).join("") || "ไม่มีข้อมูล";
-
-  const sum = state.ccSummary[0];
-  document.getElementById("ccSummaryBox").innerHTML = sum
-    ? `รอบ: ${sum.cycle_key} | ใช้ไป: ${fmtBath(sum.spent_total)} | ชำระแล้ว: ${fmtBath(sum.paid_total)} | ค้างชำระ: <strong>${fmtBath(sum.outstanding_balance)}</strong> | ครบกำหนด: ${sum.due_date}`
-    : "ยังไม่มีข้อมูลสรุปบัตรเครดิต";
-}
-
-function drawBarCanvas(ctx, w, h, labels, values, color) {
-  ctx.clearRect(0, 0, w, h);
-  if (!values.length) return;
-  const max = Math.max(...values, 1);
-  const pad = 28;
-  const barW = (w - pad * 2) / values.length;
-
-  values.forEach((v, i) => {
-    const bh = ((h - pad * 2) * v) / max;
-    const x = pad + i * barW + 6;
-    const y = h - pad - bh;
-    ctx.fillStyle = color;
-    ctx.fillRect(x, y, Math.max(8, barW - 12), bh);
-    ctx.fillStyle = "#cbd5e1";
-    ctx.font = "12px sans-serif";
-    ctx.fillText(String(labels[i]).slice(0, 10), x, h - 8);
-  });
 }
 
 function renderHistory() {
-  const q = document.getElementById("searchInput").value.trim().toLowerCase();
-  const type = document.getElementById("filterType").value;
-  const rows = state.transactions.filter(t => {
-    const okType = type === "all" || t.type === type;
-    const okQ = !q || `${t.note} ${t.category_l1} ${t.category_l2}`.toLowerCase().includes(q);
-    return okType && okQ;
+  const list = document.getElementById("historyList");
+  if (!list) return;
+  const rows = [...state.transactions].slice(-30).reverse();
+  list.innerHTML = rows.map((t) => `
+    <div class="tx-item">
+      <div>
+        <b>${t.category_l1 || "อื่นๆ"}</b> · <span>${t.note || "-"}</span>
+        <div class="muted">${String(t.date || "").slice(0, 10)} · ${t.type}</div>
+      </div>
+      <div class="tx-amt">${t.type === "income" ? "+" : "-"}${fmtBath(t.amount)}</div>
+    </div>
+  `).join("");
+}
+
+function renderAll() {
+  renderCategorySelects();
+  renderDashboard();
+  renderHistory();
+}
+
+function bindEvents() {
+  document.getElementById("btnRefresh")?.addEventListener("click", () => syncFromSheet(true));
+
+  document.getElementById("btnParse")?.addEventListener("click", () => {
+    const input = document.getElementById("quickInput");
+    const drafts = parseQuickEntry(input?.value || "");
+    if (!drafts.length) {
+      alert("ไม่พบตัวเลขในข้อความ ลองพิมพ์เช่น 'ข้าว 60' หรือ '50+60+30 กาแฟ'");
+      return;
+    }
+    state.pendingDrafts = drafts;
+    renderPreviewChips();
   });
 
-  const list = document.getElementById("txList");
-  list.innerHTML = rows.map(t => `
-    <div class="tx-row">
-      <div>
-        <strong>${t.note || t.category_l1}</strong>
-        <div class="muted">${t.date} · ${t.type} · ${t.payment_method} · ${t.category_l1}</div>
-      </div>
-      <div class="row-between">
-        <strong>${fmtBath(t.amount)}</strong>
-        <button class="btn-danger" onclick="deleteTx('${t.tx_id}')">ลบ</button>
-      </div>
-    </div>
-  `).join("") || `<div class="card muted">ไม่พบรายการ</div>`;
+  document.getElementById("txForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const type = document.getElementById("txType")?.value || "expense";
+    const amount = Number(document.getElementById("txAmount")?.value || 0);
+    const category_l1 = document.getElementById("categoryL1")?.value || "อื่นๆ";
+    const note = document.getElementById("txNote")?.value || "";
+    const date = document.getElementById("txDate")?.value || new Date().toISOString().slice(0, 10);
+    if (amount <= 0) return;
+
+    await postTransaction({ date, type, amount, category_l1, category_l2: "", note, payment_method: "cash", card_id: "" });
+    e.target.reset();
+    await syncFromSheet(true);
+  });
+
+  document.querySelectorAll("[data-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".tab-panel").forEach((p) => {
+        p.classList.toggle("active", p.id === "tab-" + target);
+      });
+    });
+  });
 }
 
-window.deleteTx = async function(txId) {
-  if (!confirm("ลบรายการนี้ใช่ไหม?")) return;
-  const res = await postAction({ action: "delete_transaction", tx_id: txId, client_req_id: `DEL-${Date.now()}` });
-  if (res.ok) await fetchInit();
-  else alert(res.error);
-};
-
-document.getElementById("searchInput").addEventListener("input", renderHistory);
-document.getElementById("filterType").addEventListener("change", renderHistory);
-document.getElementById("trendGranularity").addEventListener("change", drawTrendChart);
-
-document.getElementById("btnExportCsv").addEventListener("click", () => {
-  const headers = ["tx_id", "date", "type", "amount", "payment_method", "category_l1", "category_l2", "note"];
-  const lines = [headers.join(",")].concat(
-    state.transactions.map(t => headers.map(h => `"${String(t[h] ?? "").replace(/"/g, '""')}"`).join(","))
-  );
-  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `transactions_${new Date().toISOString().slice(0, 10)}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
+document.addEventListener("DOMContentLoaded", () => {
+  loadCache();
+  bindEvents();
+  renderAll();
+  syncFromSheet(true);
 });
-
-function renderSettings() {
-  document.getElementById("categoryList").innerHTML = state.categories
-    .map(c => `<div class="tx-row"><span>${c.level1} / ${c.level2 || "-"}</span><span class="badge">${c.type} · งบ ${fmtBath(c.monthly_budget)}</span></div>`)
-    .join("");
-}
-
-fetchInit();
