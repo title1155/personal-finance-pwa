@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Personal Finance PWA</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Personal Finance</h1>
+      <p id="syncStatus" class="muted">พร้อมเชื่อมต่อ Sheets</p>
+    </div>
+    <button id="btnRefresh" class="btn-ghost" type="button">รีเฟรช</button>
+  </header>
+
+  <main id="appMain" class="container">
+    <!-- 1. Quick Entry -->
+    <section id="view-entry" class="view active">
+      <div class="card">
+        <h2>Quick Entry (ด่วน)</h2>
+        <p class="muted">พิมพ์หลายบรรทัดได้ เช่น <code>ค่าข้าว 50+60+30</code> หรือ <code>ค่าข่าว 70; จ่ายบัตร 2000</code></p>
+        <textarea id="quickInput" rows="4" placeholder="ตัวอย่าง:&#10;ค่าข้าว 50+60+30&#10;กาแฟ 65&#10;จ่ายบัตร 1500"></textarea>
+        <div class="row-actions">
+          <button id="btnParse" class="btn-primary" type="button">แยกและพรีวิว</button>
+          <button id="btnClearInput" class="btn-ghost" type="button">ล้าง</button>
+        </div>
+      </div>
+
+      <div id="previewBox" class="card hidden">
+        <div class="row-between">
+          <h3>ตรวจสอบก่อนบันทึก</h3>
+          <span id="previewCount" class="badge">0 รายการ</span>
+        </div>
+        <div id="previewList" class="stack"></div>
+        <button id="btnSavePreview" class="btn-success full" type="button">ยืนยันบันทึกลง Sheets</button>
+      </div>
+
+      <div class="card">
+        <h3>บันทึกแบบฟอร์ม</h3>
+        <form id="txForm" class="stack">
+          <div class="grid-2">
+            <label>วันที่
+              <input type="date" id="formDate" required />
+            </label>
+            <label>ประเภท
+              <select id="formType">
+                <option value="expense">รายจ่าย (expense)</option>
+                <option value="income">รายรับ (income)</option>
+                <option value="cc_payment">จ่ายบัตรเครดิต (cc_payment)</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label>ยอดเงิน (บาท)
+              <input type="number" id="formAmount" min="0.01" step="0.01" required />
+            </label>
+            <label>วิธีชำระเงิน
+              <select id="formPayment">
+                <option value="cash" selected>เงินสด (cash)</option>
+                <option value="transfer">โอนเงิน (transfer)</option>
+                <option value="credit">บัตรเครดิต (credit)</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid-2">
+            <label>หมวดหมู่หลัก
+              <select id="formCatL1"></select>
+            </label>
+            <label>หมวดหมู่ย่อย
+              <input type="text" id="formCatL2" placeholder="เช่น ข้าวราดแกง" />
+            </label>
+          </div>
+          <label>หมายเหตุ
+            <input type="text" id="formNote" placeholder="รายละเอียดเพิ่มเติม" />
+          </label>
+          <button class="btn-primary full" type="submit">บันทึกรายการ</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 2. Dashboard -->
+    <section id="view-dashboard" class="view">
+      <div class="kpi-grid">
+        <div class="card kpi"><span>รายรับรวม</span><strong id="kpiIncome">฿0</strong></div>
+        <div class="card kpi"><span>รายจ่ายรวม</span><strong id="kpiExpense">฿0</strong></div>
+        <div class="card kpi"><span>กระแสเงินสดสุทธิ</span><strong id="kpiNet">฿0</strong></div>
+        <div class="card kpi"><span>ค้างชำระบัตร</span><strong id="kpiCcDue">฿0</strong></div>
+        <div class="card kpi wide"><span>งบคงเหลือรวม</span><strong id="kpiBudgetLeft">฿0</strong></div>
+      </div>
+
+      <div class="card">
+        <div class="row-between">
+          <h3>แนวโน้มรายจ่าย</h3>
+          <select id="trendGranularity">
+            <option value="day">รายวัน</option>
+            <option value="month" selected>รายเดือน</option>
+            <option value="year">รายปี</option>
+          </select>
+        </div>
+        <canvas id="trendCanvas" width="600" height="220"></canvas>
+      </div>
+
+      <div class="card">
+        <h3>Budget vs Actual (รายเดือน)</h3>
+        <div id="budgetList" class="stack"></div>
+      </div>
+    </section>
+
+    <!-- 3. Analytics -->
+    <section id="view-analytics" class="view">
+      <div class="card">
+        <h3>Pareto Chart รายจ่ายตามหมวดหมู่</h3>
+        <canvas id="paretoCanvas" width="600" height="240"></canvas>
+      </div>
+      <div class="card">
+        <h3>สัดส่วนวิธีชำระเงิน</h3>
+        <div id="paymentBreakdown" class="stack"></div>
+      </div>
+      <div class="card">
+        <h3>สถานะบัตรเครดิต</h3>
+        <div id="ccSummaryBox" class="muted">กำลังโหลด...</div>
+      </div>
+    </section>
+
+    <!-- 4. History -->
+    <section id="view-history" class="view">
+      <div class="card">
+        <div class="grid-2">
+          <input type="search" id="searchInput" placeholder="ค้นหาหมวดหมู่ / หมายเหตุ" />
+          <select id="filterType">
+            <option value="all">ทุกประเภท</option>
+            <option value="expense">รายจ่าย</option>
+            <option value="income">รายรับ</option>
+            <option value="cc_payment">จ่ายบัตรเครดิต</option>
+          </select>
+        </div>
+        <div class="row-actions">
+          <button id="btnExportCsv" class="btn-ghost" type="button">Export CSV</button>
+        </div>
+      </div>
+      <div id="txList" class="stack"></div>
+    </section>
+
+    <!-- 5. Settings -->
+    <section id="view-settings" class="view">
+      <div class="card">
+        <h3>หมวดหมู่เริ่มต้น (อ้างอิงจาก Sheets)</h3>
+        <div id="categoryList" class="stack"></div>
+      </div>
+      <div class="card">
+        <h3>การเชื่อมต่อ API</h3>
+        <p class="muted break-all" id="apiUrlText"></p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button data-view="entry" class="active" type="button">บันทึก</button>
+    <button data-view="dashboard" type="button">สรุป</button>
+    <button data-view="analytics" type="button">วิเคราะห์</button>
+    <button data-view="history" type="button">ประวัติ</button>
+    <button data-view="settings" type="button">ตั้งค่า</button>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>
