@@ -98,8 +98,8 @@ async function syncFromSheet(showToast = true) {
       ? catRows.filter((c) => isActiveFlag(c.is_active))
       : [...DEFAULT_CATEGORIES];
 
-    state.ccConfig = Array.isArray(json.cc_config) ? json.cc_config : [];
-    state.ccSummary = Array.isArray(json.cc_summary) ? json.cc_summary : [];
+    state.ccConfig = Array.isArray(json.cc_Config) ? json.cc_Config : [];
+    state.ccSummary = Array.isArray(json.cc_Summary) ? json.cc_Summary : [];
     state.auditLogs = Array.isArray(json.audit_logs) ? json.audit_logs : [];
     state.lastSync = new Date().toISOString();
 
