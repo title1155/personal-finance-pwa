@@ -70,15 +70,30 @@ function setStatus(text) {
 async function syncFromSheet(showToast = true) {
   setStatus("กำลังซิงก์...");
   try {
-    const res = await fetch(`${API_URL}?action=bootstrap`, { method: "GET" });
-    const json = await res.json();
-    if (!json || json.ok === false) throw new Error(json?.error || "Sync failed");
+    let res = await fetch(`${API_URL}?action=bootstrap`, { method: "GET" });
+    let json = await res.json();
 
-    const txRows = Array.isArray(json.transactions) ? json.transactions : [];
-    state.transactions = txRows.filter((t) => !isActiveFlag(t.is_deleted) === false ? false : true)
-      .filter((t) => String(t.is_deleted ?? "").toLowerCase() !== "true");
+    if (!json || json.ok === false) {
+      res = await fetch(API_URL, { method: "GET" });
+      json = await res.json();
+    }
 
-    const catRows = Array.isArray(json.categories) ? json.categories : [];
+    const txRows = Array.isArray(json.transactions)
+      ? json.transactions
+      : Array.isArray(json.data?.transactions)
+      ? json.data.transactions
+      : [];
+
+    state.transactions = txRows.filter(
+      (t) => String(t.is_deleted ?? "").toLowerCase() !== "true"
+    );
+
+    const catRows = Array.isArray(json.categories)
+      ? json.categories
+      : Array.isArray(json.data?.categories)
+      ? json.data.categories
+      : [];
+
     state.categories = catRows.length
       ? catRows.filter((c) => isActiveFlag(c.is_active))
       : [...DEFAULT_CATEGORIES];
@@ -92,9 +107,9 @@ async function syncFromSheet(showToast = true) {
     renderAll();
     if (showToast) setStatus(`ซิงก์แล้ว (${state.transactions.length} รายการ)`);
   } catch (err) {
-    console.error(err);
+    console.error("Sync error:", err);
     renderAll();
-    setStatus("ออฟไลน์ / ใช้แคชล่าสุด");
+    setStatus(`ซิงก์ไม่สำเร็จ: ${err.message || "ออฟไลน์ / ใช้แคชล่าสุด"}`);
   }
 }
 
@@ -137,7 +152,6 @@ function matchCategoryByText(text, type = "expense") {
     (c) => String(c.type || "expense") === type && isActiveFlag(c.is_active)
   );
 
-  // ตรวจคีย์เวิร์ดตรงตัวตามลำดับแถวในชีตก่อน
   for (const cat of pool) {
     const kws = String(cat.keywords_csv || "")
       .split(",")
@@ -151,7 +165,6 @@ function matchCategoryByText(text, type = "expense") {
     }
   }
 
-  // Fallback แยก อาหาร / เครื่องดื่ม ชัดเจน
   if (/กาแฟ|ชา|นม|น้ำ|โกโก้|มัทฉะ|อเมริกาโน่|ลาเต้|คาเฟ่/.test(q)) {
     return { level1: "เครื่องดื่ม", level2: "กาแฟ/เครื่องดื่ม" };
   }
@@ -280,7 +293,6 @@ function renderDashboard() {
       budgetByCat[key] = (budgetByCat[key] || 0) + Number(c.monthly_budget || 0);
     });
 
-  // จัดลำดับให้ อาหาร และ เครื่องดื่ม ขึ้นก่อนเสมอ
   const priority = ["อาหาร", "เครื่องดื่ม"];
   const entries = Object.entries(budgetByCat).sort(([a], [b]) => {
     const ia = priority.indexOf(a);
