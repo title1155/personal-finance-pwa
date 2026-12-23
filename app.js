@@ -24,9 +24,10 @@ const state = {
   ccSummary: [],
   auditLogs: [],
   pendingDrafts: [],
-  activeView: "entry",
+activeView: "entry",
   selectedMonth: new Date().toISOString().slice(0, 7),
   trendGranularity: "day",
+  trendDayRange: "month",
   isSaving: false,
   lastSync: null
 };
@@ -416,7 +417,7 @@ function computeKtcBalances(txList, yearMonth) {
   };
 }
 
-function buildTrendSeries(txList, gran) {
+function buildTrendSeries(txList, gran, dayRange = "month", selectedMonth = state.selectedMonth) {
   const map = new Map();
   for (const t of txList) {
     if (t.type !== "expense") continue;
@@ -424,9 +425,52 @@ function buildTrendSeries(txList, gran) {
     const key = gran === "year" ? d.slice(0, 4) : gran === "month" ? d.slice(0, 7) : d;
     map.set(key, (map.get(key) || 0) + Number(t.amount || 0));
   }
+
+  const fmtDate = (dt) =>
+    `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+
+  if (gran === "day") {
+    const today = new Date();
+    const todayStr = fmtDate(today);
+    const currentMonthStr = todayStr.slice(0, 7);
+    const [y, m] = String(selectedMonth || currentMonthStr).split("-").map(Number);
+
+    if (dayRange === "month") {
+      const daysInMonth = new Date(y, m, 0).getDate();
+      const endDay = selectedMonth === currentMonthStr ? Math.min(today.getDate(), daysInMonth) : daysInMonth;
+      const out = [];
+      for (let d = 1; d <= endDay; d++) {
+        const key = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        out.push({ label: key.slice(5), fullKey: key, amount: map.get(key) || 0 });
+      }
+      return out;
+    }
+
+    const count = Number(dayRange) || 14;
+    const out = [];
+    for (let i = count - 1; i >= 0; i--) {
+      const dt = new Date(today);
+      dt.setDate(today.getDate() - i);
+      const key = fmtDate(dt);
+      out.push({ label: key.slice(5), fullKey: key, amount: map.get(key) || 0 });
+    }
+    return out;
+  }
+
+  if (gran === "month") {
+    const out = [];
+    const now = new Date();
+    for (let i = 11; i >= 0; i--) {
+      const dt = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+      out.push({ label: key.slice(2), fullKey: key, amount: map.get(key) || 0 });
+    }
+    return out;
+  }
+
   return [...map.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([label, amount]) => ({ label, amount }));
+    .map(([key, amount]) => ({ label: key, fullKey: key, amount }));
 }
 
 function drawTrendChart() {
@@ -437,7 +481,18 @@ function drawTrendChart() {
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  const series = buildTrendSeries(state.transactions, state.trendGranularity);
+  const rangeSel = $("trendDayRange");
+  if (rangeSel) {
+    rangeSel.style.display = state.trendGranularity === "day" ? "inline-block" : "none";
+  }
+
+  const series = buildTrendSeries(
+    state.transactions,
+    state.trendGranularity,
+    state.trendDayRange,
+    state.selectedMonth
+  );
+
   ctx.fillStyle = "#0f172a";
   ctx.font = "12px sans-serif";
 
@@ -446,7 +501,7 @@ function drawTrendChart() {
     return;
   }
 
-  const pad = { top: 28, right: 16, bottom: 34, left: 62 };
+  const pad = { top: 30, right: 14, bottom: 34, left: 60 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
 
@@ -454,13 +509,50 @@ function drawTrendChart() {
   const avgBeforeLatest = prev.length
     ? prev.reduce((s, x) => s + x.amount, 0) / prev.length
     : series[0].amount;
-  const maxVal = Math.max(...series.map((x) => x.amount), avgBeforeLatest, 1);
 
-  ctx.strokeStyle = "#cbd5e1";
-  ctx.beginPath();
-  ctx.moveTo(pad.left, pad.top + plotH);
-  ctx.lineTo(pad.left + plotW, pad.top + plotH);
-  ctx.stroke();
+  const rawMax = Math.max(...series.map((x) => x.amount), avgBeforeLatest, 100);
+  const maxVal = Math.ceil(rawMax / 100) * 100;
+
+  const ticks = 4;
+  ctx.font = "11px sans-serif";
+  for (let i = 0; i <= ticks; i++) {
+    const val = (maxVal / ticks) * i;
+    const y = pad.top + plotH - (val / maxVal) * plotH;
+    ctx.strokeStyle = i === 0 ? "#94a3b8" : "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad.left, y);
+    ctx.lineTo(pad.left + plotW, y);
+    ctx.stroke();
+
+    ctx.fillStyle = "#475569";
+    ctx.textAlign = "right";
+    ctx.fillText(fmtBath(val), pad.left - 8, y + 4);
+  }
+  ctx.textAlign = "left";
+
+  const slotW = plotW / series.length;
+  const barW = Math.max(4, Math.min(34, slotW * 0.66));
+
+  series.forEach((pt, i) => {
+    const cx = pad.left + slotW * i + slotW / 2;
+    const x = cx - barW / 2;
+    const barH = (pt.amount / maxVal) * plotH;
+    const y = pad.top + plotH - barH;
+
+    ctx.fillStyle = i === series.length - 1 ? "#0f766e" : "#5eead4";
+    if (pt.amount > 0) {
+      ctx.fillRect(x, y, barW, barH);
+    }
+
+    const step = series.length > 14 ? Math.ceil(series.length / 7) : 1;
+    if (i === 0 || i === series.length - 1 || i % step === 0) {
+      ctx.fillStyle = "#334155";
+      ctx.textAlign = "center";
+      ctx.fillText(pt.label, cx, h - 10);
+    }
+  });
+  ctx.textAlign = "left";
 
   const avgY = pad.top + plotH - (avgBeforeLatest / maxVal) * plotH;
   ctx.save();
@@ -474,31 +566,8 @@ function drawTrendChart() {
   ctx.restore();
 
   ctx.fillStyle = "#b45309";
-  ctx.fillText(`เฉลี่ยก่อนวันล่าสุด ${fmtBath(avgBeforeLatest)}`, pad.left + 6, Math.max(14, avgY - 6));
-
-  const stepX = series.length > 1 ? plotW / (series.length - 1) : 0;
-  ctx.strokeStyle = "#0f766e";
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  series.forEach((pt, i) => {
-    const x = pad.left + i * stepX;
-    const y = pad.top + plotH - (pt.amount / maxVal) * plotH;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-
-  ctx.fillStyle = "#0f172a";
-  series.forEach((pt, i) => {
-    const x = pad.left + i * stepX;
-    const y = pad.top + plotH - (pt.amount / maxVal) * plotH;
-    ctx.beginPath();
-    ctx.arc(x, y, 4, 0, Math.PI * 2);
-    ctx.fill();
-    if (i === 0 || i === series.length - 1 || i % Math.ceil(series.length / 5) === 0) {
-      ctx.fillText(pt.label.slice(-5), x - 18, h - 10);
-    }
-  });
+  ctx.font = "bold 12px sans-serif";
+  ctx.fillText(`เฉลี่ยก่อนล่าสุด ${fmtBath(avgBeforeLatest)}`, pad.left + 6, Math.max(15, avgY - 6));
 }
 
 function drawParetoChart() {
@@ -718,11 +787,16 @@ function bindEvents() {
 
   $("btnRefresh")?.addEventListener("click", () => syncFromSheet(true));
 
-  $("trendGranularity")?.addEventListener("change", (e) => {
+$("trendGranularity")?.addEventListener("change", (e) => {
     state.trendGranularity = e.target.value;
     drawTrendChart();
   });
 
+  $("trendDayRange")?.addEventListener("change", (e) => {
+    state.trendDayRange = e.target.value;
+    drawTrendChart();
+  });
+  
   $("btnClearInput")?.addEventListener("click", () => {
     if ($("quickInput")) $("quickInput").value = "";
     state.pendingDrafts = [];
