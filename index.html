@@ -94,15 +94,23 @@
       </div>
 
       <div class="card">
-        <div class="row-between">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px;">
           <h3>แนวโน้มรายจ่าย</h3>
-          <select id="trendGranularity">
-            <option value="day">รายวัน</option>
-            <option value="month" selected>รายเดือน</option>
-            <option value="year">รายปี</option>
-          </select>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <select id="trendGranularity" style="width:auto;">
+              <option value="day" selected>รายวัน</option>
+              <option value="month">รายเดือน</option>
+              <option value="year">รายปี</option>
+            </select>
+            <select id="trendDayRange" style="width:auto;">
+              <option value="7">7 วัน</option>
+              <option value="14">14 วัน</option>
+              <option value="30">30 วัน</option>
+              <option value="month" selected>ทั้งเดือน</option>
+            </select>
+          </div>
         </div>
-        <canvas id="trendCanvas" width="600" height="220"></canvas>
+        <canvas id="trendCanvas" width="600" height="240"></canvas>
       </div>
 
       <div class="card">
@@ -167,6 +175,6 @@
     <button data-view="settings" type="button">ตั้งค่า</button>
   </nav>
 
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
