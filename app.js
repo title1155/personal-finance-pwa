@@ -24,8 +24,9 @@ const state = {
   ccSummary: [],
   auditLogs: [],
   pendingDrafts: [],
+  activeView: "entry",
   selectedMonth: new Date().toISOString().slice(0, 7),
-  chartRange: "month",
+  trendGranularity: "day",
   isSaving: false,
   lastSync: null
 };
@@ -47,6 +48,11 @@ function isActiveFlag(val) {
   return s !== "false" && s !== "0" && s !== "no" && s !== "inactive";
 }
 
+function isCreditMethod(val) {
+  const s = String(val || "").toLowerCase();
+  return s === "credit" || s === "credit_card" || s === "cc";
+}
+
 function makeReqId() {
   return "req_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
 }
@@ -60,7 +66,7 @@ function showMsgBox(message, isError = false) {
     box.style.cssText = [
       "position:fixed",
       "left:50%",
-      "bottom:84px",
+      "bottom:88px",
       "transform:translateX(-50%)",
       "z-index:999",
       "max-width:90vw",
@@ -68,7 +74,7 @@ function showMsgBox(message, isError = false) {
       "border-radius:14px",
       "font-weight:700",
       "font-size:0.92rem",
-      "box-shadow:0 10px 28px rgba(15,23,42,0.22)",
+      "box-shadow:0 10px 28px rgba(15,23,42,0.24)",
       "transition:opacity 0.2s ease",
       "pointer-events:none"
     ].join(";");
@@ -78,7 +84,6 @@ function showMsgBox(message, isError = false) {
   box.style.background = isError ? "#991b1b" : "#0f172a";
   box.style.color = "#ffffff";
   box.style.opacity = "1";
-
   clearTimeout(showMsgBox._timer);
   showMsgBox._timer = setTimeout(() => {
     box.style.opacity = "0";
@@ -201,7 +206,6 @@ function matchCategoryByText(text, type = "expense") {
     (c) => String(c.type || "expense") === type && isActiveFlag(c.is_active)
   );
 
-  // ดักคำค่าน้ำมัน/เติมรถให้ลง CAT-03 การเดินทาง ก่อนคำสั้นอย่าง "น้ำ"
   if (
     type === "expense" &&
     /น้ำมัน|ดีเซล|แก๊สโซฮอล์|e20|e85|ปตท|ptt|shell|เชลล์|บางจาก|ปั๊ม|เข้าศูนย์|ทางด่วน/.test(q)
@@ -297,7 +301,7 @@ function parseQuickEntry(rawText) {
       category_l1: type === "expense" ? matched.level1 : type === "income" ? "รายได้" : "การเงิน",
       category_l2: matched.level2,
       note: text,
-      payment_method: isCcPay ? "cash" : "cash",
+      payment_method: "cash",
       card_id: ""
     });
   });
@@ -306,7 +310,7 @@ function parseQuickEntry(rawText) {
 }
 
 function renderCategorySelects() {
-  const sel = $("categoryL1");
+  const sel = $("formCatL1");
   if (!sel) return;
   const list = getExpenseLevel1List();
   const prev = sel.value;
@@ -314,79 +318,64 @@ function renderCategorySelects() {
   if (prev && list.includes(prev)) sel.value = prev;
 }
 
-function renderPreviewChips() {
-  const box = $("previewList");
-  if (!box) return;
-  const cats = getExpenseLevel1List();
+function renderPreviewBox() {
+  const box = $("previewBox");
+  const list = $("previewList");
+  const count = $("previewCount");
+  if (!box || !list) return;
 
-  if (!state.pendingDrafts.length) {
-    box.innerHTML = "";
+  const drafts = state.pendingDrafts;
+  if (!drafts.length) {
+    box.classList.add("hidden");
+    list.innerHTML = "";
+    if (count) count.textContent = "0 รายการ";
     return;
   }
 
-  box.innerHTML = state.pendingDrafts.map((d, i) => `
-    <div class="preview-chip" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:10px 12px;border:1px solid #cbd5e1;border-radius:12px;background:#ffffff;color:#0f172a;margin-bottom:8px;">
-      <span>${d.note} · <b>${fmtBath(d.amount)}</b></span>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-        <select data-draft-idx="${i}" class="draft-cat-select" style="color:#0f172a;background:#f8fafc;">
-          ${cats.map((c) => `<option value="${c}" ${c === d.category_l1 ? "selected" : ""}>${c}</option>`).join("")}
-        </select>
-        <select data-pay-idx="${i}" class="draft-pay-select" style="color:#0f172a;background:#f8fafc;">
-          <option value="cash" ${d.payment_method !== "credit_card" ? "selected" : ""}>เงินสด / โอน</option>
-          <option value="credit_card" ${d.payment_method === "credit_card" ? "selected" : ""}>บัตรเครดิต</option>
-        </select>
-        <button type="button" data-save-draft="${i}">บันทึก</button>
-        <button type="button" data-remove-draft="${i}">ลบ</button>
+  box.classList.remove("hidden");
+  if (count) count.textContent = `${drafts.length} รายการ`;
+  const cats = getExpenseLevel1List();
+
+  list.innerHTML = drafts.map((d, i) => `
+    <div class="card" style="padding:12px;margin-bottom:0;background:#f8fafc;color:#0f172a;">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px;">
+        <div>
+          <strong>${d.note}</strong>
+          <div class="muted" style="color:#334155;">${d.type} · ${fmtBath(d.amount)}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <select data-draft-cat="${i}" style="width:auto;padding:7px 10px;color:#0f172a;background:#fff;">
+            ${cats.map((c) => `<option value="${c}" ${c === d.category_l1 ? "selected" : ""}>${c}</option>`).join("")}
+          </select>
+          <select data-draft-pay="${i}" style="width:auto;padding:7px 10px;color:#0f172a;background:#fff;">
+            <option value="cash" ${!isCreditMethod(d.payment_method) ? "selected" : ""}>เงินสด / โอน</option>
+            <option value="credit" ${isCreditMethod(d.payment_method) ? "selected" : ""}>บัตรเครดิต</option>
+          </select>
+          <button type="button" class="btn-ghost" data-remove-draft="${i}">ลบ</button>
+        </div>
       </div>
     </div>
   `).join("");
 
-  box.querySelectorAll(".draft-cat-select").forEach((el) => {
+  list.querySelectorAll("[data-draft-cat]").forEach((el) => {
     el.addEventListener("change", (e) => {
-      const idx = Number(e.target.dataset.draftIdx);
+      const idx = Number(e.target.dataset.draftCat);
       if (state.pendingDrafts[idx]) state.pendingDrafts[idx].category_l1 = e.target.value;
     });
   });
 
-  box.querySelectorAll(".draft-pay-select").forEach((el) => {
+  list.querySelectorAll("[data-draft-pay]").forEach((el) => {
     el.addEventListener("change", (e) => {
-      const idx = Number(e.target.dataset.payIdx);
+      const idx = Number(e.target.dataset.draftPay);
       if (state.pendingDrafts[idx]) state.pendingDrafts[idx].payment_method = e.target.value;
     });
   });
 
-  box.querySelectorAll("[data-remove-draft]").forEach((btn) => {
+  list.querySelectorAll("[data-remove-draft]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       const idx = Number(e.currentTarget.dataset.removeDraft);
       state.pendingDrafts.splice(idx, 1);
-      renderPreviewChips();
-    });
-  });
-
-  box.querySelectorAll("[data-save-draft]").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
-      if (state.isSaving) return;
-      const idx = Number(e.currentTarget.dataset.saveDraft);
-      const draft = state.pendingDrafts[idx];
-      if (!draft) return;
-
-      state.isSaving = true;
-      btn.disabled = true;
-      btn.textContent = "...";
-      try {
-        await postTransaction(draft);
-        state.pendingDrafts.splice(idx, 1);
-        renderPreviewChips();
-        await syncFromSheet(true);
-        showMsgBox("บันทึกเสร็จแล้ว");
-      } catch (err) {
-        alert("บันทึกไม่สำเร็จ: " + err.message);
-        showMsgBox("บันทึกไม่สำเร็จ", true);
-        btn.disabled = false;
-        btn.textContent = "บันทึก";
-      } finally {
-        state.isSaving = false;
-      }
+      renderPreviewBox();
     });
   });
 }
@@ -394,14 +383,12 @@ function renderPreviewChips() {
 // สูตรรอบบิล KTC: ตัดรอบ 18 เดือนก่อน - 17 เดือนนี้ (จ่ายวันที่ 2)
 function getKtcCycleRange(yearMonth) {
   const [y, m] = String(yearMonth || new Date().toISOString().slice(0, 7)).split("-").map(Number);
-  const prevDate = new Date(y, m - 2, 18);
-  const endDate = new Date(y, m - 1, 17);
-  const nextStart = new Date(y, m - 1, 18);
-  const fmt = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const fmt = (d) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   return {
-    cycleStart: fmt(prevDate),
-    cycleEnd: fmt(endDate),
-    nextCycleStart: fmt(nextStart)
+    cycleStart: fmt(new Date(y, m - 2, 18)),
+    cycleEnd: fmt(new Date(y, m - 1, 17)),
+    nextCycleStart: fmt(new Date(y, m - 1, 18))
   };
 }
 
@@ -414,7 +401,7 @@ function computeKtcBalances(txList, yearMonth) {
   for (const t of txList) {
     const d = normalizeDate(t.date);
     const amt = Number(t.amount || 0);
-    if (t.type === "expense" && t.payment_method === "credit_card") {
+    if (t.type === "expense" && isCreditMethod(t.payment_method)) {
       if (d >= cycleStart && d <= cycleEnd) billedSpend += amt;
       else if (d >= nextCycleStart) unbilledSpend += amt;
     }
@@ -422,74 +409,59 @@ function computeKtcBalances(txList, yearMonth) {
       billedPayment += amt;
     }
   }
-
   return {
     dueAmount: Math.max(0, billedSpend - billedPayment),
     unbilledSpend,
-    cycleLabel: `${cycleStart.slice(5)} ถึง ${cycleEnd.slice(5)}`
+    cycleLabel: `${cycleStart} ถึง ${cycleEnd}`
   };
 }
 
-function buildDailyExpenseSeries(txList, rangeMode, yearMonth) {
+function buildTrendSeries(txList, gran) {
   const map = new Map();
   for (const t of txList) {
     if (t.type !== "expense") continue;
     const d = normalizeDate(t.date);
-    map.set(d, (map.get(d) || 0) + Number(t.amount || 0));
+    const key = gran === "year" ? d.slice(0, 4) : gran === "month" ? d.slice(0, 7) : d;
+    map.set(key, (map.get(key) || 0) + Number(t.amount || 0));
   }
-
-  const dates = [...map.keys()].sort();
-  if (!dates.length) return [];
-
-  if (rangeMode === "month") {
-    return dates.filter((d) => d.startsWith(yearMonth)).map((date) => ({ date, amount: map.get(date) }));
-  }
-  const days = rangeMode === "7d" ? 7 : rangeMode === "14d" ? 14 : 30;
-  const anchor = new Date(dates[dates.length - 1] + "T00:00:00");
-  const start = new Date(anchor);
-  start.setDate(anchor.getDate() - (days - 1));
-  const startStr = start.toISOString().slice(0, 10);
-  return dates.filter((d) => d >= startStr).map((date) => ({ date, amount: map.get(date) }));
+  return [...map.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([label, amount]) => ({ label, amount }));
 }
 
-function drawTrendChart(series) {
-  const canvas = $("expenseTrendChart") || document.querySelector("canvas");
+function drawTrendChart() {
+  const canvas = $("trendCanvas");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const w = canvas.width || 640;
-  const h = canvas.height || 220;
+  const w = canvas.width;
+  const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
 
+  const series = buildTrendSeries(state.transactions, state.trendGranularity);
   ctx.fillStyle = "#0f172a";
   ctx.font = "12px sans-serif";
 
   if (!series.length) {
-    ctx.fillText("ไม่มีข้อมูลรายจ่ายในช่วงที่เลือก", 16, h / 2);
+    ctx.fillText("ยังไม่มีข้อมูลรายจ่าย", 16, h / 2);
     return;
   }
 
-  const pad = { top: 24, right: 16, bottom: 34, left: 56 };
+  const pad = { top: 28, right: 16, bottom: 34, left: 62 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
 
-  const prevDays = series.slice(0, -1);
-  const avgBeforeLatest = prevDays.length
-    ? prevDays.reduce((s, x) => s + x.amount, 0) / prevDays.length
+  const prev = series.slice(0, -1);
+  const avgBeforeLatest = prev.length
+    ? prev.reduce((s, x) => s + x.amount, 0) / prev.length
     : series[0].amount;
-
   const maxVal = Math.max(...series.map((x) => x.amount), avgBeforeLatest, 1);
 
-  // แกนแนวนอนและกริด
   ctx.strokeStyle = "#cbd5e1";
-  ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(pad.left, pad.top + plotH);
   ctx.lineTo(pad.left + plotW, pad.top + plotH);
   ctx.stroke();
 
-  const stepX = series.length > 1 ? plotW / (series.length - 1) : 0;
-
-  // เส้นประ: รายจ่ายเฉลี่ยก่อนวันล่าสุด
   const avgY = pad.top + plotH - (avgBeforeLatest / maxVal) * plotH;
   ctx.save();
   ctx.setLineDash([6, 5]);
@@ -504,29 +476,67 @@ function drawTrendChart(series) {
   ctx.fillStyle = "#b45309";
   ctx.fillText(`เฉลี่ยก่อนวันล่าสุด ${fmtBath(avgBeforeLatest)}`, pad.left + 6, Math.max(14, avgY - 6));
 
-  // เส้นแนวโน้มรายจ่าย
+  const stepX = series.length > 1 ? plotW / (series.length - 1) : 0;
   ctx.strokeStyle = "#0f766e";
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  series.forEach((pt, idx) => {
-    const x = pad.left + idx * stepX;
+  series.forEach((pt, i) => {
+    const x = pad.left + i * stepX;
     const y = pad.top + plotH - (pt.amount / maxVal) * plotH;
-    if (idx === 0) ctx.moveTo(x, y);
+    if (i === 0) ctx.moveTo(x, y);
     else ctx.lineTo(x, y);
   });
   ctx.stroke();
 
-  // จุดข้อมูลและป้ายวัน
   ctx.fillStyle = "#0f172a";
-  series.forEach((pt, idx) => {
-    const x = pad.left + idx * stepX;
+  series.forEach((pt, i) => {
+    const x = pad.left + i * stepX;
     const y = pad.top + plotH - (pt.amount / maxVal) * plotH;
     ctx.beginPath();
-    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.arc(x, y, 4, 0, Math.PI * 2);
     ctx.fill();
-    if (idx === 0 || idx === series.length - 1 || idx % Math.ceil(series.length / 5) === 0) {
-      ctx.fillText(pt.date.slice(5), x - 16, h - 10);
+    if (i === 0 || i === series.length - 1 || i % Math.ceil(series.length / 5) === 0) {
+      ctx.fillText(pt.label.slice(-5), x - 18, h - 10);
     }
+  });
+}
+
+function drawParetoChart() {
+  const canvas = $("paretoCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const byCat = new Map();
+  state.transactions
+    .filter((t) => t.type === "expense")
+    .forEach((t) => {
+      const k = String(t.category_l1 || "อื่นๆ");
+      byCat.set(k, (byCat.get(k) || 0) + Number(t.amount || 0));
+    });
+
+  const rows = [...byCat.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "12px sans-serif";
+  if (!rows.length) {
+    ctx.fillText("ยังไม่มีข้อมูลหมวดรายจ่าย", 16, h / 2);
+    return;
+  }
+
+  const maxVal = Math.max(...rows.map((r) => r[1]), 1);
+  const pad = { top: 20, right: 16, bottom: 44, left: 54 };
+  const barW = (w - pad.left - pad.right) / rows.length - 10;
+
+  rows.forEach(([cat, amt], i) => {
+    const x = pad.left + i * (barW + 10);
+    const barH = (amt / maxVal) * (h - pad.top - pad.bottom);
+    const y = h - pad.bottom - barH;
+    ctx.fillStyle = "#0f766e";
+    ctx.fillRect(x, y, Math.max(12, barW), barH);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillText(cat.slice(0, 8), x, h - 18);
   });
 }
 
@@ -534,11 +544,25 @@ function renderDashboard() {
   const monthTx = state.transactions.filter((t) => normalizeDate(t.date).startsWith(state.selectedMonth));
   const income = monthTx.filter((t) => t.type === "income").reduce((s, t) => s + Number(t.amount || 0), 0);
   const expense = monthTx.filter((t) => t.type === "expense").reduce((s, t) => s + Number(t.amount || 0), 0);
-
   const uniqueDays = new Set(monthTx.filter((t) => t.type === "expense").map((t) => normalizeDate(t.date))).size;
   const avgExpense = uniqueDays ? expense / uniqueDays : 0;
-
   const ktc = computeKtcBalances(state.transactions, state.selectedMonth);
+
+  const setText = (id, val) => {
+    const el = $(id);
+    if (el) {
+      el.textContent = val;
+      el.style.color = id === "kpiBudgetLeft" ? "#ffffff" : "#0f172a";
+    }
+  };
+
+  const netCardLabel = $("kpiNet")?.parentElement?.querySelector("span");
+  if (netCardLabel) netCardLabel.textContent = "เฉลี่ยรายจ่าย/วัน";
+
+  setText("kpiIncome", fmtBath(income));
+  setText("kpiExpense", fmtBath(expense));
+  setText("kpiNet", fmtBath(avgExpense));
+  setText("kpiCcDue", `${fmtBath(ktc.dueAmount)} (ใหม่ ${fmtBath(ktc.unbilledSpend)})`);
 
   const budgetByCat = {};
   state.categories
@@ -550,24 +574,10 @@ function renderDashboard() {
 
   const entries = Object.entries(budgetByCat);
   const totalBudget = entries.reduce((s, [, bud]) => s + bud, 0);
-
-  const setText = (id, val) => {
-    const el = $(id);
-    if (!el) return;
-    el.textContent = val;
-    el.style.color = "#0f172a";
-  };
-
-  setText("kpiIncome", fmtBath(income));
-  setText("kpiExpense", fmtBath(expense));
-  // แทนที่กระแสเงินสดสุทธิด้วยเฉลี่ยรายจ่าย
-  setText("kpiNet", `${fmtBath(avgExpense)}/วัน`);
-  setText("kpiCcDue", `${fmtBath(ktc.dueAmount)} (รอบใหม่ ${fmtBath(ktc.unbilledSpend)})`);
   setText("kpiBudgetLeft", fmtBath(totalBudget - expense));
 
   const budgetList = $("budgetList");
   if (budgetList) {
-    budgetList.style.color = "#0f172a";
     budgetList.innerHTML = entries.map(([cat, bud]) => {
       const spent = monthTx
         .filter((t) => t.type === "expense" && String(t.category_l1 || "").trim() === cat)
@@ -575,20 +585,44 @@ function renderDashboard() {
       const pct = bud > 0 ? Math.min(100, (spent / bud) * 100) : 0;
       const barColor = spent > bud && bud > 0 ? "#dc2626" : "#0f766e";
       return `
-        <div class="budget-row" style="color:#0f172a;">
-          <div class="row-between"><span>${cat}</span><span>${fmtBath(spent)} / ${fmtBath(bud)}</span></div>
-          <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%; background:${barColor};"></div></div>
+        <div style="color:#0f172a;">
+          <div class="row-between"><strong>${cat}</strong><span>${fmtBath(spent)} / ${fmtBath(bud)}</span></div>
+          <div class="progress-wrap"><div class="progress-bar" style="width:${pct}%;background:${barColor};"></div></div>
         </div>
       `;
     }).join("");
   }
 
-  const series = buildDailyExpenseSeries(state.transactions, state.chartRange, state.selectedMonth);
-  drawTrendChart(series);
+  drawTrendChart();
+}
+
+function renderAnalytics() {
+  drawParetoChart();
+  const payBox = $("paymentBreakdown");
+  if (payBox) {
+    const totals = { cash: 0, transfer: 0, credit: 0 };
+    state.transactions.filter((t) => t.type === "expense").forEach((t) => {
+      if (isCreditMethod(t.payment_method)) totals.credit += Number(t.amount || 0);
+      else if (String(t.payment_method) === "transfer") totals.transfer += Number(t.amount || 0);
+      else totals.cash += Number(t.amount || 0);
+    });
+    payBox.innerHTML = `
+      <div class="row-between"><span>เงินสด</span><strong>${fmtBath(totals.cash)}</strong></div>
+      <div class="row-between"><span>โอนเงิน</span><strong>${fmtBath(totals.transfer)}</strong></div>
+      <div class="row-between"><span>บัตรเครดิต</span><strong>${fmtBath(totals.credit)}</strong></div>
+    `;
+  }
+
+  const ccBox = $("ccSummaryBox");
+  if (ccBox) {
+    const ktc = computeKtcBalances(state.transactions, state.selectedMonth);
+    ccBox.style.color = "#0f172a";
+    ccBox.innerHTML = `รอบ KTC (18–17): <b>${ktc.cycleLabel}</b> · ยอดจ่ายวันที่ 2: <b>${fmtBath(ktc.dueAmount)}</b> · รูดรอบใหม่: <b>${fmtBath(ktc.unbilledSpend)}</b>`;
+  }
 }
 
 function renderHistory() {
-  const list = $("txList") || $("historyList");
+  const list = $("txList");
   if (!list) return;
   const q = ($("searchInput")?.value || "").trim().toLowerCase();
   const fType = $("filterType")?.value || "all";
@@ -596,14 +630,11 @@ function renderHistory() {
   const rows = [...state.transactions]
     .reverse()
     .filter((t) => fType === "all" || t.type === fType)
-    .filter((t) => {
-      if (!q) return true;
-      return `${t.category_l1} ${t.category_l2} ${t.note}`.toLowerCase().includes(q);
-    });
+    .filter((t) => !q || `${t.category_l1} ${t.category_l2} ${t.note}`.toLowerCase().includes(q));
 
   list.innerHTML = rows.length
     ? rows.map((t) => `
-      <div class="card" style="padding:12px;color:#0f172a;">
+      <div class="card" style="padding:12px;margin-bottom:0;color:#0f172a;">
         <div class="row-between">
           <div>
             <strong>${t.category_l1 || "อื่นๆ"}</strong>
@@ -623,18 +654,13 @@ function renderHistory() {
       const txId = btn.dataset.delTx;
       if (!txId) return alert("ไม่พบ tx_id ของรายการนี้");
       if (!confirm("ยืนยันลบรายการนี้?")) return;
-
       btn.disabled = true;
       btn.textContent = "กำลังลบ...";
       try {
         const res = await fetch(API_URL, {
           method: "POST",
           headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({
-            action: "delete_transaction",
-            client_req_id: makeReqId(),
-            tx_id: txId
-          })
+          body: JSON.stringify({ action: "delete_transaction", client_req_id: makeReqId(), tx_id: txId })
         });
         const json = await res.json();
         if (!json.ok) throw new Error(json.error || "ลบไม่สำเร็จ");
@@ -649,45 +675,71 @@ function renderHistory() {
   });
 }
 
+function renderSettings() {
+  const catBox = $("categoryList");
+  if (catBox) {
+    catBox.innerHTML = state.categories.map((c) => `
+      <div class="row-between" style="padding:6px 0;border-bottom:1px solid #e2e8f0;color:#0f172a;">
+        <span><b>${c.level1}</b> <small class="muted">(${c.level2 || c.type})</small></span>
+        <span>งบ ${fmtBath(c.monthly_budget || 0)}</span>
+      </div>
+    `).join("");
+  }
+  if ($("apiUrlText")) $("apiUrlText").textContent = API_URL;
+}
+
+function switchView(viewName) {
+  state.activeView = viewName;
+  document.querySelectorAll(".view").forEach((sec) => {
+    sec.classList.toggle("active", sec.id === "view-" + viewName);
+  });
+  document.querySelectorAll(".bottom-nav button[data-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === viewName);
+  });
+  if (viewName === "dashboard") renderDashboard();
+  if (viewName === "analytics") renderAnalytics();
+  if (viewName === "history") renderHistory();
+  if (viewName === "settings") renderSettings();
+}
+
 function renderAll() {
   renderCategorySelects();
+  renderPreviewBox();
   renderDashboard();
+  renderAnalytics();
   renderHistory();
+  renderSettings();
 }
 
 function bindEvents() {
-  $("btnRefresh")?.addEventListener("click", () => syncFromSheet(true));
-
-  if ($("monthFilter")) {
-    $("monthFilter").value = state.selectedMonth;
-    $("monthFilter").addEventListener("change", (e) => {
-      state.selectedMonth = e.target.value || new Date().toISOString().slice(0, 7);
-      renderDashboard();
-    });
-  }
-
-  document.querySelectorAll("[data-chart-range]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.chartRange = btn.dataset.chartRange;
-      document.querySelectorAll("[data-chart-range]").forEach((b) => b.classList.toggle("active", b === btn));
-      drawTrendChart(buildDailyExpenseSeries(state.transactions, state.chartRange, state.selectedMonth));
-    });
+  document.querySelectorAll(".bottom-nav button[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
   });
 
-  // 1. Quick Entry: แยกและพรีวิวเท่านั้น ไม่ยุ่งกับฟอร์ม
+  $("btnRefresh")?.addEventListener("click", () => syncFromSheet(true));
+
+  $("trendGranularity")?.addEventListener("change", (e) => {
+    state.trendGranularity = e.target.value;
+    drawTrendChart();
+  });
+
+  $("btnClearInput")?.addEventListener("click", () => {
+    if ($("quickInput")) $("quickInput").value = "";
+    state.pendingDrafts = [];
+    renderPreviewBox();
+  });
+
   $("btnParse")?.addEventListener("click", () => {
-    const input = $("quickInput");
-    const drafts = parseQuickEntry(input?.value || "");
+    const drafts = parseQuickEntry($("quickInput")?.value || "");
     if (!drafts.length) {
       alert("ไม่พบตัวเลขในข้อความ ลองพิมพ์เช่น 'ข้าว 60' หรือ 'น้ำมัน 1000'");
       return;
     }
     state.pendingDrafts = drafts;
-    renderPreviewChips();
+    renderPreviewBox();
   });
 
-  // 2. ปุ่มยืนยันบันทึกทั้งหมดของ Quick Entry (ถ้ามีในหน้า)
-  $("btnConfirmDrafts")?.addEventListener("click", async (e) => {
+  $("btnSavePreview")?.addEventListener("click", async (e) => {
     if (!state.pendingDrafts.length || state.isSaving) return;
     const btn = e.currentTarget;
     state.isSaving = true;
@@ -698,7 +750,7 @@ function bindEvents() {
       }
       state.pendingDrafts = [];
       if ($("quickInput")) $("quickInput").value = "";
-      renderPreviewChips();
+      renderPreviewBox();
       await syncFromSheet(true);
       showMsgBox("บันทึกเสร็จแล้ว");
     } catch (err) {
@@ -710,17 +762,11 @@ function bindEvents() {
     }
   });
 
-  // 3. บันทึกแบบฟอร์ม: อ่านเฉพาะค่าในฟอร์ม ไม่ดึง pendingDrafts
   $("txForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (state.isSaving) return;
 
-    const type = $("txType")?.value || "expense";
-    const amount = Number($("txAmount")?.value || 0);
-    const category_l1 = $("categoryL1")?.value || "อื่นๆ";
-    const note = $("txNote")?.value || "";
-    const date = normalizeDate($("txDate")?.value);
-    const payment_method = $("txPaymentMethod")?.value || "cash";
+    const amount = Number($("formAmount")?.value || 0);
     if (!(amount > 0)) return;
 
     const submitBtn = e.target.querySelector("button[type='submit']");
@@ -729,16 +775,17 @@ function bindEvents() {
 
     try {
       await postTransaction({
-        date,
-        type,
+        date: normalizeDate($("formDate")?.value),
+        type: $("formType")?.value || "expense",
         amount,
-        category_l1,
-        category_l2: "",
-        note,
-        payment_method,
+        payment_method: $("formPayment")?.value || "cash",
+        category_l1: $("formCatL1")?.value || "อื่นๆ",
+        category_l2: ($("formCatL2")?.value || "").trim(),
+        note: ($("formNote")?.value || "").trim(),
         card_id: ""
       });
       e.target.reset();
+      if ($("formDate")) $("formDate").value = new Date().toISOString().slice(0, 10);
       await syncFromSheet(true);
       showMsgBox("บันทึกเสร็จแล้ว");
     } catch (err) {
@@ -750,18 +797,29 @@ function bindEvents() {
     }
   });
 
-  document.querySelectorAll("[data-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const target = btn.dataset.tab;
-      document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-      document.querySelectorAll(".tab-panel").forEach((p) => {
-        p.classList.toggle("active", p.id === "tab-" + target);
-      });
-    });
+  $("searchInput")?.addEventListener("input", renderHistory);
+  $("filterType")?.addEventListener("change", renderHistory);
+
+  $("btnExportCsv")?.addEventListener("click", () => {
+    const header = ["tx_id", "date", "type", "amount", "payment_method", "category_l1", "category_l2", "note"];
+    const lines = [
+      header.join(","),
+      ...state.transactions.map((t) => header.map((k) => `"${String(t[k] ?? "").replace(/"/g, '""')}"`).join(","))
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `transactions_${state.selectedMonth}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   });
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  if ($("formDate") && !$("formDate").value) {
+    $("formDate").value = new Date().toISOString().slice(0, 10);
+  }
   loadCache();
   bindEvents();
   renderAll();
